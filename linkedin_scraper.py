@@ -10,7 +10,7 @@ from playwright.sync_api import sync_playwright, TimeoutError as PlaywrightTimeo
 load_dotenv()
 
 EMAIL = os.getenv("LINKEDIN_EMAIL") or os.getenv("GOOGLE_EMAIL")
-PASSWORD = os.getenv("LINKEDIN_PASSWORD")
+PASSWORD = os.getenv("LINKEDIN_PASSWORD") or os.getenv("GOOGLE_PASSWORD")
 JOB_TITLE = os.getenv("JOB_TITLE", "AI Engineer")
 JOB_LOCATION = os.getenv("JOB_LOCATION", "").strip()
 
@@ -46,6 +46,68 @@ def is_logged_in(page) -> bool:
     return nav_indicator.count() > 0
 
 
+def perform_linkedin_login(context, page):
+    """Fills email & password, clicks the form's Sign in submit button, and saves linkedin_auth.json."""
+    if "/login" not in page.url and "linkedin.com" not in page.url:
+        page.goto(LINKEDIN_LOGIN, wait_until="domcontentloaded", timeout=60000)
+        human_delay(2, 3)
+
+    email_input = page.locator(
+        'xpath=/html/body/div[1]/div/div/div/div/main/div/div[2]/div/div[1]/div/div[2]/div/div/div/div/div/div/div[2]/div/div[3]/div[1]/div/div/div/input'
+    ).or_(
+        page.locator('input#username:visible, input[name="session_key"]:visible')
+    ).first
+
+    pass_input = page.locator(
+        'xpath=/html/body/div[1]/div/div/div/div/main/div/div[2]/div/div[1]/div/div[2]/div/div/div/div/div/div/div[2]/div/div[3]/div[2]/div/div/input'
+    ).or_(
+        page.locator('input#password:visible, input[name="session_password"]:visible')
+    ).first
+
+    # Strictly target the form submit button (never 'Sign in with Apple' or 'Continue with Google')
+    signin_btn = page.locator(
+        'button[type="submit"]:visible, '
+        'button[data-litms-control-urn*="login-submit"]:visible'
+    ).or_(
+        page.locator(
+            'xpath=/html/body/div[1]/div/div/div/div/main/div/div[2]/div/div[1]/div/div[2]/div/div/div/div/div/div/div[2]/div/div[3]/button[not(contains(., "Apple")) and not(contains(., "Google"))]'
+        )
+    ).first
+
+    email_input.wait_for(state="visible", timeout=25000)
+    human_delay(0.8, 1.5)
+
+    if EMAIL and PASSWORD:
+        print(f"[*] Filling LinkedIn email: {EMAIL}...")
+        email_input.click()
+        email_input.fill("")
+        email_input.fill(EMAIL)
+        human_delay(0.6, 1.2)
+
+        print("[*] Filling LinkedIn password...")
+        pass_input.wait_for(state="visible", timeout=15000)
+        pass_input.click()
+        pass_input.fill("")
+        pass_input.fill(PASSWORD)
+        human_delay(0.6, 1.2)
+
+        print("[*] Clicking Sign in button...")
+        signin_btn.wait_for(state="visible", timeout=15000)
+        signin_btn.click()
+    else:
+        print("[!] LINKEDIN_EMAIL or LINKEDIN_PASSWORD missing in .env. Please enter them manually in browser...")
+
+    print("[*] Waiting for login / 2FA checkpoint to finish and reach LinkedIn feed...")
+    page.wait_for_url(
+        lambda url: "/login" not in url.lower() and "/checkpoint" not in url.lower() and "linkedin.com" in url.lower(),
+        timeout=180000,
+    )
+    human_delay(2.5, 4)
+
+    context.storage_state(path=AUTH_FILE)
+    print(f"[+] Login successful! Session saved to '{AUTH_FILE}' for future runs.")
+
+
 def build_search_results_url(keyword: str, location: str = "") -> str:
     """Builds the LinkedIn search-results split-pane URL (no start= pagination)."""
     url = f"https://www.linkedin.com/jobs/search-results/?keywords={quote_plus(keyword)}"
@@ -70,14 +132,17 @@ def scrape_linkedin_jobs():
         except Exception:
             browser = p.chromium.launch(**launch_kwargs)
 
+        has_auth_file = os.path.exists(AUTH_FILE)
         context_kwargs = {
             "user_agent": USER_AGENT,
             "viewport": {"width": 1366, "height": 768},
             "locale": "en-US",
         }
-        if os.path.exists(AUTH_FILE):
+        if has_auth_file:
             print(f"[*] Loading saved session from '{AUTH_FILE}'...")
             context_kwargs["storage_state"] = AUTH_FILE
+        else:
+            print(f"[*] '{AUTH_FILE}' not found. Logging in...")
 
         context = browser.new_context(**context_kwargs)
         page = context.new_page()
@@ -85,34 +150,25 @@ def scrape_linkedin_jobs():
         # Mask navigator.webdriver
         page.add_init_script("Object.defineProperty(navigator, 'webdriver', {get: () => undefined})")
 
-        # 1. Verify authentication on LinkedIn Feed
-        print("[*] Navigating to linkedin.com/feed/...")
-        page.goto(LINKEDIN_FEED, wait_until="domcontentloaded", timeout=60000)
-        human_delay(2.5, 4)
-
-        if not is_logged_in(page):
-            print("[*] Not logged in. Navigating to LinkedIn login...")
-            if "/login" not in page.url:
-                page.goto(LINKEDIN_LOGIN, wait_until="domcontentloaded", timeout=60000)
-                human_delay(2, 3)
-
-            if EMAIL and PASSWORD:
-                email_input = page.locator('input#username:visible, input[name="session_key"]:visible').first
-                if email_input.count() > 0:
-                    email_input.fill(EMAIL)
-                    human_delay(0.6, 1.2)
-                    pass_input = page.locator('input#password:visible, input[name="session_password"]:visible').first
-                    pass_input.fill(PASSWORD)
-                    human_delay(0.6, 1.2)
-                    page.locator('button[type="submit"]:visible').first.click()
-
-            print("[*] Complete any 2FA / verification checkpoint in browser if prompted...")
-            page.wait_for_url("**/feed/**", timeout=120000)
+        # 1. Check session or log in
+        if not has_auth_file:
+            print("[*] Navigating to LinkedIn login page...")
+            page.goto(LINKEDIN_LOGIN, wait_until="domcontentloaded", timeout=60000)
             human_delay(2, 3)
-            context.storage_state(path=AUTH_FILE)
-            print(f"[+] Login session saved to '{AUTH_FILE}'.")
+            perform_linkedin_login(context, page)
         else:
-            print("[+] Already authenticated via saved session. Resuming from search...")
+            print("[*] Navigating to linkedin.com/feed/...")
+            page.goto(LINKEDIN_FEED, wait_until="domcontentloaded", timeout=60000)
+            human_delay(2.5, 4)
+
+            if not is_logged_in(page):
+                print("[!] Saved session expired. Logging in...")
+                if "/login" not in page.url:
+                    page.goto(LINKEDIN_LOGIN, wait_until="domcontentloaded", timeout=60000)
+                    human_delay(2, 3)
+                perform_linkedin_login(context, page)
+            else:
+                print("[+] Already authenticated via 'linkedin_auth.json'. Resuming from search...")
 
         # 2. Open LinkedIn Jobs Search Results (staying strictly on /jobs/search-results/)
         search_url = build_search_results_url(JOB_TITLE, JOB_LOCATION)
@@ -121,7 +177,6 @@ def scrape_linkedin_jobs():
         human_delay(3.5, 5)
 
         # 3. Each job card in the left pane has strictly ONE Dismiss ('X') button.
-        # Anchoring on those buttons guarantees 1 exact match per job (never nested wrapper divs).
         left_pane = page.locator('xpath=//*[@id="workspace"]/div/div[2]/div/div[1]').first
         left_pane.wait_for(state="visible", timeout=20000)
 
@@ -162,8 +217,6 @@ def scrape_linkedin_jobs():
                 btn.scroll_into_view_if_needed(timeout=4000)
                 human_delay(0.4, 0.8)
 
-                # Click 150px to the left & 25px below the top-right 'X' Dismiss button:
-                # lands squarely on the company/location body of that exact job card (never on 'X' or <a>).
                 box = btn.bounding_box()
                 if not box:
                     continue
