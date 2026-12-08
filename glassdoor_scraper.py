@@ -205,13 +205,14 @@ def scrape_glassdoor_jobs():
 
         complete_login_if_needed(context, page)
 
-        # 2. Open Search Bar if not already visible
+        # 2. Open Search Bar (or fall back directly to /Job/index.htm if #sc.keyword doesn't appear after fresh login)
         keyword_input = page.locator(
             'xpath=//*[@id="sc.keyword"]'
         ).or_(
             page.locator('input[id="sc.keyword"]:visible, input[placeholder*="Job title"]:visible, input[placeholder*="Search"]:visible')
         ).first
 
+        use_browse_bar = False
         if keyword_input.count() == 0 or not keyword_input.is_visible():
             print("[*] Clicking header Search button...")
             search_open_btn = page.locator(
@@ -222,39 +223,68 @@ def scrape_glassdoor_jobs():
                 page.locator('header button[aria-label*="Search"]:visible, header button:has-text("Search"):visible')
             ).first
 
-            search_open_btn.wait_for(state="visible", timeout=20000)
-            search_open_btn.click()
-            human_delay(1.5, 2.5)
-        else:
-            print("[*] Search bar is already visible on page.")
+            if search_open_btn.count() > 0 and search_open_btn.is_visible():
+                search_open_btn.click()
+                human_delay(1.5, 2.5)
 
-        # 3. Fill Keyword (#sc.keyword) and optional Location (#sc.location), then press Enter
-        print(f"[*] Filling job keyword: '{JOB_TITLE}'...")
-        keyword_input.wait_for(state="visible", timeout=15000)
-        keyword_input.click()
-        keyword_input.fill("")
-        keyword_input.fill(JOB_TITLE)
-        human_delay(0.8, 1.5)
+            try:
+                keyword_input.wait_for(state="visible", timeout=6000)
+            except PlaywrightTimeoutError:
+                print("[!] Header search input not visible after login; opening Glassdoor Jobs page...")
+                page.goto("https://www.glassdoor.com/Job/index.htm", wait_until="domcontentloaded", timeout=60000)
+                human_delay(2.5, 4)
+                dismiss_modals(page)
+                use_browse_bar = True
 
-        if JOB_LOCATION:
-            print(f"[*] Filling location: '{JOB_LOCATION}'...")
-            location_input = page.locator(
-                'xpath=//*[@id="sc.location"]'
-            ).or_(
-                page.locator('input[id="sc.location"]:visible, input[placeholder*="Location"]:visible')
-            ).first
+        # 3. Fill Keyword and optional Location, then press Enter
+        if use_browse_bar:
+            print(f"[*] Filling job keyword in Jobs search bar: '{JOB_TITLE}'...")
+            bar_title = page.locator('xpath=//*[@id="searchBar-jobTitle"]').first
+            bar_title.wait_for(state="visible", timeout=20000)
+            bar_title.click()
+            bar_title.fill("")
+            bar_title.fill(JOB_TITLE)
+            human_delay(0.8, 1.5)
 
-            if location_input.count() > 0 and location_input.is_visible():
-                location_input.click()
-                location_input.fill("")
-                location_input.fill(JOB_LOCATION)
-                human_delay(0.8, 1.5)
-                location_input.press("Enter")
+            if JOB_LOCATION:
+                bar_loc = page.locator('xpath=//*[@id="searchBar-location"]').first
+                if bar_loc.count() > 0 and bar_loc.is_visible():
+                    bar_loc.click()
+                    bar_loc.fill("")
+                    bar_loc.fill(JOB_LOCATION)
+                    human_delay(0.8, 1.5)
+                    bar_loc.press("Enter")
+                else:
+                    bar_title.press("Enter")
             else:
-                keyword_input.press("Enter")
+                bar_title.press("Enter")
         else:
-            print("[*] No JOB_LOCATION set in .env; submitting keyword search...")
-            keyword_input.press("Enter")
+            print(f"[*] Filling job keyword: '{JOB_TITLE}'...")
+            keyword_input.wait_for(state="visible", timeout=15000)
+            keyword_input.click()
+            keyword_input.fill("")
+            keyword_input.fill(JOB_TITLE)
+            human_delay(0.8, 1.5)
+
+            if JOB_LOCATION:
+                print(f"[*] Filling location: '{JOB_LOCATION}'...")
+                location_input = page.locator(
+                    'xpath=//*[@id="sc.location"]'
+                ).or_(
+                    page.locator('input[id="sc.location"]:visible, input[placeholder*="Location"]:visible')
+                ).first
+
+                if location_input.count() > 0 and location_input.is_visible():
+                    location_input.click()
+                    location_input.fill("")
+                    location_input.fill(JOB_LOCATION)
+                    human_delay(0.8, 1.5)
+                    location_input.press("Enter")
+                else:
+                    keyword_input.press("Enter")
+            else:
+                print("[*] No JOB_LOCATION set in .env; submitting keyword search...")
+                keyword_input.press("Enter")
 
         human_delay(3.5, 5)
         dismiss_modals(page)
@@ -294,7 +324,7 @@ def scrape_glassdoor_jobs():
                     full_url = urljoin("https://www.glassdoor.com", target_href)
                     print(f"[*] Navigating directly to jobs URL: {full_url}")
                     page.goto(full_url, wait_until="domcontentloaded", timeout=60000)
-        else:
+        elif not use_browse_bar:
             print("[!] 'View more jobs' not found. Clicking 'Browse jobs'...")
             browse_jobs_link = page.locator('xpath=//*[@id="ContentNav"]/li[2]/a').first
             browse_jobs_link.wait_for(state="visible", timeout=15000)
