@@ -37,47 +37,17 @@ def human_delay(min_sec: float = 1.2, max_sec: float = 2.5):
     time.sleep(random.uniform(min_sec, max_sec))
 
 
-def is_logged_in(page) -> bool:
-    """Checks if the user is already authenticated on Glassdoor."""
-    host = urlparse(page.url).netloc
-    if "secure.indeed.com" in host or "accounts.google.com" in host:
-        return False
-
+def complete_login_if_needed(context, page):
+    """Checks only if the Sign In button is visible; if so, clicks it and logs in."""
     sign_in_btn = page.locator(
         'xpath=/html/body/div[2]/header/div[2]/div/nav/div/div[3]/button'
-    ).or_(
-        page.locator('header button:has-text("Sign In"):visible, header button:has-text("Sign in"):visible')
     ).first
 
-    profile_indicator = page.locator(
-        '[data-test="header-profile-menu"]:visible, '
-        'button[aria-label*="Profile"]:visible, '
-        'a[href*="/member/"]:visible'
-    ).or_(
-        page.locator('xpath=/html/body/header/div/nav/div/div[3]/div/button[1]')
-    ).first
-
-    if profile_indicator.count() > 0:
-        return True
-    if sign_in_btn.count() > 0 and sign_in_btn.is_visible():
-        return False
-    return False
-
-
-def complete_login_if_needed(context, page):
-    """Executes Google OAuth SSO only if auth.json is missing or expired."""
-    if is_logged_in(page):
+    if sign_in_btn.count() == 0 or not sign_in_btn.is_visible():
         print("[+] Already authenticated via 'auth.json'!")
         return
 
     print("[*] Not logged in. Clicking Sign In button...")
-    sign_in_btn = page.locator(
-        'xpath=/html/body/div[2]/header/div[2]/div/nav/div/div[3]/button'
-    ).or_(
-        page.locator('header button:has-text("Sign In"):visible, header button:has-text("Sign in"):visible')
-    ).first
-
-    sign_in_btn.wait_for(state="visible", timeout=20000)
     sign_in_btn.click()
     human_delay(2, 3.5)
 
@@ -289,8 +259,8 @@ def scrape_glassdoor_jobs():
         human_delay(3.5, 5)
         dismiss_modals(page)
 
-        # 4. Click specifically on "View more jobs"
-        print("[*] Waiting for 'View more jobs' link...")
+        # 4. Click "View more jobs", OR fallback to "Browse jobs" (//*[@id="ContentNav"]/li[2]/a)
+        print("[*] Checking for 'View more jobs' link...")
         view_more_link = page.locator(
             'xpath=/html/body/div[5]/div/main/div[2]/a[contains(normalize-space(.), "View more jobs")]'
         ).or_(
@@ -299,24 +269,59 @@ def scrape_glassdoor_jobs():
             page.locator('a:has-text("View more jobs"):visible')
         ).first
 
-        view_more_link.wait_for(state="visible", timeout=20000)
-        view_more_link.scroll_into_view_if_needed()
-        target_href = view_more_link.get_attribute("href")
-        human_delay(0.8, 1.5)
-
-        print("[*] Clicking 'View more jobs'...")
+        has_view_more = False
         try:
-            with context.expect_page(timeout=6000) as new_tab_info:
-                view_more_link.click()
-            page = new_tab_info.value
-            page.wait_for_load_state("domcontentloaded", timeout=30000)
-            print(f"[*] Switched to newly opened jobs tab: {page.url}")
+            view_more_link.wait_for(state="visible", timeout=7000)
+            has_view_more = True
         except PlaywrightTimeoutError:
-            page.wait_for_load_state("domcontentloaded", timeout=30000)
-            if target_href and "/Job/" not in page.url:
-                full_url = urljoin("https://www.glassdoor.com", target_href)
-                print(f"[*] Navigating directly to jobs URL: {full_url}")
-                page.goto(full_url, wait_until="domcontentloaded", timeout=60000)
+            has_view_more = False
+
+        if has_view_more:
+            view_more_link.scroll_into_view_if_needed()
+            target_href = view_more_link.get_attribute("href")
+            human_delay(0.8, 1.5)
+
+            print("[*] Clicking 'View more jobs'...")
+            try:
+                with context.expect_page(timeout=6000) as new_tab_info:
+                    view_more_link.click()
+                page = new_tab_info.value
+                page.wait_for_load_state("domcontentloaded", timeout=30000)
+                print(f"[*] Switched to newly opened jobs tab: {page.url}")
+            except PlaywrightTimeoutError:
+                page.wait_for_load_state("domcontentloaded", timeout=30000)
+                if target_href and "/Job/" not in page.url:
+                    full_url = urljoin("https://www.glassdoor.com", target_href)
+                    print(f"[*] Navigating directly to jobs URL: {full_url}")
+                    page.goto(full_url, wait_until="domcontentloaded", timeout=60000)
+        else:
+            print("[!] 'View more jobs' not found. Clicking 'Browse jobs'...")
+            browse_jobs_link = page.locator('xpath=//*[@id="ContentNav"]/li[2]/a').first
+            browse_jobs_link.wait_for(state="visible", timeout=15000)
+            browse_jobs_link.click()
+            human_delay(2.5, 4)
+            dismiss_modals(page)
+
+            print(f"[*] Searching in Browse Jobs bar for '{JOB_TITLE}'...")
+            bar_title = page.locator('xpath=//*[@id="searchBar-jobTitle"]').first
+            bar_title.wait_for(state="visible", timeout=20000)
+            bar_title.click()
+            bar_title.fill("")
+            bar_title.fill(JOB_TITLE)
+            human_delay(0.8, 1.5)
+
+            if JOB_LOCATION:
+                bar_loc = page.locator('xpath=//*[@id="searchBar-location"]').first
+                if bar_loc.count() > 0 and bar_loc.is_visible():
+                    bar_loc.click()
+                    bar_loc.fill("")
+                    bar_loc.fill(JOB_LOCATION)
+                    human_delay(0.8, 1.5)
+                    bar_loc.press("Enter")
+                else:
+                    bar_title.press("Enter")
+            else:
+                bar_title.press("Enter")
 
         human_delay(3, 5)
         dismiss_modals(page)
@@ -365,7 +370,7 @@ def scrape_glassdoor_jobs():
                     human_delay(2.0, 3.0)
                     dismiss_modals(page)
 
-                    # Job Title from right-pane <h1> (Matches //*[@id="jd-job-title-1010095233339"] & header/.../h1)
+                    # Job Title from right-pane <h1>
                     title_h1 = page.locator(
                         'xpath=//*[starts-with(@id, "jd-job-title-")] | '
                         '//div[3]/div[2]/div[2]/div/div[1]/div/div[1]/div[2]/header/div[1]/div[1]/div/h1 | '
