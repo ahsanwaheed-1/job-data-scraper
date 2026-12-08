@@ -1,0 +1,26 @@
+# Virtual environment
+venv/
+.venv/
+env/
+
+# Environment variables
+.env
+
+# Browser profiles & session cookies (DO NOT COMMIT)
+chrome_profile/
+linkedin_browser_profile/
+auth.json
+*_auth.json
+
+# Scraped data & text files (keep requirements.txt)
+*.csv
+*.txt
+!requirements.txt
+
+# Python cache & IDE files
+__pycache__/
+*.py[cod]
+*$py.class
+.vscode/
+.idea/
+.DS_Store
